@@ -1,0 +1,360 @@
+name: Build Vizko Crystal Assist (Fabric 1.21)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: /setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10
+
+      - name: Generate project files
+        run: |
+          mkdir -p gen/src/main/java/com/vizko/crystal gen/src/main/resources
+
+          cat > gen/settings.gradle << 'EOF'
+          pluginManagement {
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          rootProject.name = 'vizkocrystal'
+          EOF
+
+          cat > gen/gradle.properties << 'EOF'
+          org.gradle.jvmargs=-Xmx2G
+          org.gradle.parallel=true
+          minecraft_version=1.21
+          yarn_mappings=1.21+build.9
+          loader_version=0.16.14
+          fabric_version=0.102.0+1.21
+          mod_version=1.0.0
+          EOF
+
+          cat > gen/build.gradle << 'EOF'
+          plugins {
+              id 'fabric-loom' version '1.7-SNAPSHOT'
+          }
+
+          version = project.mod_version
+          group = 'com.vizko'
+          base {
+              archivesName = 'vizkocrystal'
+          }
+
+          dependencies {
+              minecraft "com.mojang:minecraft:${project.minecraft_version}"
+              mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+              modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+              modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+          }
+
+          processResources {
+              inputs.property "version", project.version
+              filesMatching("fabric.mod.json") {
+                  expand "version": project.version
+              }
+          }
+
+          tasks.withType(JavaCompile).configureEach {
+              it.options.release = 21
+          }
+
+          java {
+              sourceCompatibility = JavaVersion.VERSION_21
+              targetCompatibility = JavaVersion.VERSION_21
+          }
+          EOF
+
+          cat > gen/src/main/resources/fabric.mod.json << 'EOF'
+          {
+            "schemaVersion": 1,
+            "id": "vizkocrystal",
+            "version": "${version}",
+            "name": "Vizko Crystal Assist",
+            "description": "Klik kanan obsidian/bedrock: crystal otomatis ditaruh dan dihancurkan. Menu: /crystal",
+            "authors": ["Vizko Vico"],
+            "license": "MIT",
+            "environment": "client",
+            "entrypoints": {
+              "client": ["com.vizko.crystal.VizkoCrystalClient"]
+            },
+            "depends": {
+              "fabricloader": ">=0.16.0",
+              "minecraft": ">=1.21 <1.21.2",
+              "java": ">=21",
+              "fabric-api": "*"
+            }
+          }
+          EOF
+
+          cat > gen/src/main/java/com/vizko/crystal/CrystalConfig.java << 'EOF'
+          package com.vizko.crystal;
+
+          import com.google.gson.Gson;
+          import com.google.gson.GsonBuilder;
+          import net.fabricmc.loader.api.FabricLoader;
+
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+
+          public class CrystalConfig {
+              public boolean enabled = true;
+              public boolean autoSwap = true;
+              public int delayMs = 5;
+
+              private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+              private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("vizkocrystal.json");
+
+              public static CrystalConfig INSTANCE = load();
+
+              public static CrystalConfig load() {
+                  try {
+                      if (Files.exists(FILE)) {
+                          CrystalConfig c = GSON.fromJson(Files.readString(FILE), CrystalConfig.class);
+                          if (c != null) {
+                              if (c.delayMs < 0) c.delayMs = 0;
+                              if (c.delayMs > 200) c.delayMs = 200;
+                              return c;
+                          }
+                      }
+                  } catch (Exception ignored) {
+                  }
+                  return new CrystalConfig();
+              }
+
+              public void save() {
+                  try {
+                      Files.writeString(FILE, GSON.toJson(this));
+                  } catch (Exception ignored) {
+                  }
+              }
+          }
+          EOF
+
+          cat > gen/src/main/java/com/vizko/crystal/CrystalScreen.java << 'EOF'
+          package com.vizko.crystal;
+
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.client.gui.screen.Screen;
+          import net.minecraft.client.gui.widget.ButtonWidget;
+          import net.minecraft.client.gui.widget.SliderWidget;
+          import net.minecraft.text.Text;
+
+          public class CrystalScreen extends Screen {
+              private final Screen parent;
+
+              public CrystalScreen(Screen parent) {
+                  super(Text.literal("Vizko Crystal Assist"));
+                  this.parent = parent;
+              }
+
+              private static Text onOff(String name, boolean v) {
+                  return Text.literal(name + ": " + (v ? "ON" : "OFF"));
+              }
+
+              @Override
+              protected void init() {
+                  CrystalConfig cfg = CrystalConfig.INSTANCE;
+                  int cx = this.width / 2;
+                  int y = this.height / 2 - 50;
+
+                  addDrawableChild(ButtonWidget.builder(onOff("Crystal Assist", cfg.enabled), b -> {
+                      cfg.enabled = !cfg.enabled;
+                      b.setMessage(onOff("Crystal Assist", cfg.enabled));
+                  }).dimensions(cx - 100, y, 200, 20).build());
+
+                  addDrawableChild(ButtonWidget.builder(onOff("Auto swap (tangan kosong)", cfg.autoSwap), b -> {
+                      cfg.autoSwap = !cfg.autoSwap;
+                      b.setMessage(onOff("Auto swap (tangan kosong)", cfg.autoSwap));
+                  }).dimensions(cx - 100, y + 28, 200, 20).build());
+
+                  addDrawableChild(new SliderWidget(cx - 100, y + 56, 200, 20, Text.empty(), cfg.delayMs / 200.0) {
+                      {
+                          updateMessage();
+                      }
+
+                      @Override
+                      protected void updateMessage() {
+                          setMessage(Text.literal("Jeda per crystal: " + Math.round(this.value * 200) + " ms"));
+                      }
+
+                      @Override
+                      protected void applyValue() {
+                          cfg.delayMs = (int) Math.round(this.value * 200);
+                      }
+                  });
+
+                  addDrawableChild(ButtonWidget.builder(Text.literal("Selesai"), b -> close())
+                          .dimensions(cx - 100, y + 92, 200, 20).build());
+              }
+
+              @Override
+              public void render(DrawContext context, int mouseX, int mouseY, float delta) {
+                  super.render(context, mouseX, mouseY, delta);
+                  context.drawCenteredTextWithShadow(this.textRenderer, this.title, this.width / 2, this.height / 2 - 80, 0xFFFFFF);
+              }
+
+              @Override
+              public void close() {
+                  CrystalConfig.INSTANCE.save();
+                  this.client.setScreen(parent);
+              }
+          }
+          EOF
+
+          cat > gen/src/main/java/com/vizko/crystal/VizkoCrystalClient.java << 'EOF'
+          package com.vizko.crystal;
+
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
+          import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+          import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
+          import net.fabricmc.fabric.api.event.player.UseBlockCallback;
+          import net.minecraft.block.BlockState;
+          import net.minecraft.block.Blocks;
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.entity.decoration.EndCrystalEntity;
+          import net.minecraft.entity.player.PlayerEntity;
+          import net.minecraft.item.ItemStack;
+          import net.minecraft.item.Items;
+          import net.minecraft.util.ActionResult;
+          import net.minecraft.util.Hand;
+          import net.minecraft.util.math.BlockPos;
+          import net.minecraft.util.math.Box;
+
+          import java.util.ArrayList;
+          import java.util.Iterator;
+          import java.util.List;
+
+          public class VizkoCrystalClient implements ClientModInitializer {
+              private static class Pending {
+                  final BlockPos base;
+                  final long placedAt;
+
+                  Pending(BlockPos base, long placedAt) {
+                      this.base = base;
+                      this.placedAt = placedAt;
+                  }
+              }
+
+              private static final List<Pending> PENDING = new ArrayList<>();
+              private static long lastAction = 0L;
+              private static boolean openMenu = false;
+
+              @Override
+              public void onInitializeClient() {
+                  CrystalConfig.INSTANCE = CrystalConfig.load();
+
+                  ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
+                          dispatcher.register(ClientCommandManager.literal("crystal").executes(ctx -> {
+                              openMenu = true;
+                              return 1;
+                          })));
+
+                  ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+                      if (openMenu) {
+                          openMenu = false;
+                          mc.setScreen(new CrystalScreen(null));
+                      }
+                  });
+
+                  UseBlockCallback.EVENT.register((player, world, hand, hit) -> {
+                      if (!world.isClient || hand != Hand.MAIN_HAND) return ActionResult.PASS;
+                      CrystalConfig cfg = CrystalConfig.INSTANCE;
+                      if (!cfg.enabled || player.isSpectator()) return ActionResult.PASS;
+
+                      BlockPos pos = hit.getBlockPos();
+                      BlockState st = world.getBlockState(pos);
+                      if (!st.isOf(Blocks.OBSIDIAN) && !st.isOf(Blocks.BEDROCK)) return ActionResult.PASS;
+
+                      ItemStack held = player.getMainHandStack();
+                      if (held.isEmpty() && cfg.autoSwap) {
+                          int slot = findCrystalSlot(player);
+                          if (slot < 0) return ActionResult.PASS;
+                          player.getInventory().selectedSlot = slot;
+                          held = player.getMainHandStack();
+                      }
+
+                      if (held.isOf(Items.END_CRYSTAL) && world.isAir(pos.up())) {
+                          BlockPos base = pos.toImmutable();
+                          boolean exists = false;
+                          for (Pending p : PENDING) {
+                              if (p.base.equals(base)) {
+                                  exists = true;
+                                  break;
+                              }
+                          }
+                          if (!exists) PENDING.add(new Pending(base, System.nanoTime()));
+                      }
+                      return ActionResult.PASS;
+                  });
+
+                  WorldRenderEvents.START.register(ctx -> process());
+              }
+
+              private static int findCrystalSlot(PlayerEntity player) {
+                  for (int i = 0; i < 9; i++) {
+                      if (player.getInventory().getStack(i).isOf(Items.END_CRYSTAL)) return i;
+                  }
+                  return -1;
+              }
+
+              private static void process() {
+                  MinecraftClient mc = MinecraftClient.getInstance();
+                  if (mc.player == null || mc.world == null || mc.interactionManager == null) {
+                      PENDING.clear();
+                      return;
+                  }
+                  if (PENDING.isEmpty()) return;
+
+                  long now = System.nanoTime();
+                  long delay = CrystalConfig.INSTANCE.delayMs * 1_000_000L;
+
+                  Iterator<Pending> it = PENDING.iterator();
+                  while (it.hasNext()) {
+                      Pending p = it.next();
+                      if (now - p.placedAt > 1_500_000_000L) {
+                          it.remove();
+                          continue;
+                      }
+                      if (now - lastAction < delay) break;
+                      if (now - p.placedAt < delay) continue;
+
+                      List<EndCrystalEntity> list = mc.world.getEntitiesByClass(
+                              EndCrystalEntity.class, new Box(p.base.up()), e -> e.isAlive());
+                      if (list.isEmpty()) continue;
+
+                      mc.interactionManager.attackEntity(mc.player, list.get(0));
+                      mc.player.swingHand(Hand.MAIN_HAND);
+                      lastAction = now;
+                      it.remove();
+                      break;
+                  }
+              }
+          }
+          EOF
+
+      - name: Build
+        working-directory: gen
+        run: gradle build --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vizkocrystal-1.21
+          path: gen/build/libs/vizkocrystal-1.0.0.jar
